@@ -2,6 +2,7 @@ package dev.shade.charactervault
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -9,6 +10,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -27,7 +30,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,6 +69,16 @@ private data class CharacterDraft(
     }
 }
 
+private fun libraryJson(items: List<CharacterDraft>) =
+    JSONObject().put("format", "CharacterVault").put("version", 1)
+        .put("characters", JSONArray().apply { items.forEach { put(it.json()) } }).toString(2)
+
+private fun parseCharacters(raw: String): List<CharacterDraft> {
+    val root = JSONObject(raw)
+    val array = if (root.has("characters")) root.getJSONArray("characters") else JSONArray().put(root)
+    return List(array.length()) { CharacterDraft.parse(array.getJSONObject(it)) }
+}
+
 private fun loadLibrary(p: android.content.SharedPreferences): List<CharacterDraft> = runCatching {
     val raw = p.getString("characters", null)
     if (raw != null) {
@@ -72,6 +90,33 @@ private fun loadLibrary(p: android.content.SharedPreferences): List<CharacterDra
     }
 }.getOrDefault(listOf(CharacterDraft()))
 
+private fun zipBackup(items: List<CharacterDraft>): ByteArray {
+    val output = ByteArrayOutputStream()
+    ZipOutputStream(output).use { zip ->
+        zip.putNextEntry(ZipEntry("characters.json"))
+        zip.write(libraryJson(items).toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+        zip.putNextEntry(ZipEntry("README.txt"))
+        zip.write("Character Vault backup. Import this ZIP in Character Vault to restore the library.".toByteArray())
+        zip.closeEntry()
+    }
+    return output.toByteArray()
+}
+
+private fun readBackup(bytes: ByteArray): List<CharacterDraft> {
+    val zip = ZipInputStream(ByteArrayInputStream(bytes))
+    zip.use { input ->
+        while (true) {
+            val entry = input.nextEntry ?: break
+            if (!entry.isDirectory && entry.name.endsWith(".json", ignoreCase = true)) {
+                val content = input.readBytes().toString(Charsets.UTF_8)
+                return parseCharacters(content)
+            }
+        }
+    }
+    return parseCharacters(bytes.toString(Charsets.UTF_8))
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CharacterVaultApp() {
@@ -80,14 +125,50 @@ private fun CharacterVaultApp() {
     var library by remember { mutableStateOf(loadLibrary(prefs)) }
     var selectedId by remember { mutableStateOf(library.first().id) }
     var tab by remember { mutableIntStateOf(0) }
+    var search by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf("Saved locally on this device.") }
+    var previewOpen by remember { mutableStateOf(false) }
+    var pendingJson by remember { mutableStateOf("") }
+    var pendingZip by remember { mutableStateOf<ByteArray?>(null) }
     var html by remember { mutableStateOf("<h1>Hello, Character Vault</h1><p>Preview</p>") }
     var css by remember { mutableStateOf("body { font-family: sans-serif; padding: 24px; }") }
     var js by remember { mutableStateOf("console.log('Preview ready');") }
-    val selected = library.firstOrNull { it.id == selectedId }
 
+    val jsonSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { it.write(pendingJson.toByteArray()) }
+        }.onSuccess { notice = "JSON file exported." }.onFailure { notice = "Export failed: ${it.message}" }
+    }
+    val zipSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { it.write(pendingZip ?: byteArrayOf()) }
+        }.onSuccess { notice = "ZIP backup created." }.onFailure { notice = "Backup failed: ${it.message}" }
+    }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) runCatching {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("Could not open the selected file.")
+            val imported = readBackup(bytes)
+            require(imported.isNotEmpty()) { "No character profiles were found in that file." }
+            val merged = library.toMutableList()
+            imported.forEach { incoming ->
+                val unique = if (merged.any { it.id == incoming.id }) incoming.copy(id = UUID.randomUUID().toString()) else incoming
+                merged.add(unique)
+            }
+            merged
+        }.onSuccess { restored ->
+            library = restored
+            prefs.edit().putString("characters", JSONArray().apply { restored.forEach { put(it.json()) } }.toString()).apply()
+            selectedId = restored.last().id
+            notice = "Imported successfully. Existing profiles were kept."
+        }.onFailure { notice = "Import failed: ${it.message}" }
+    }
+
+    val selected = library.firstOrNull { it.id == selectedId }
     fun save(items: List<CharacterDraft>) {
         library = items
         prefs.edit().putString("characters", JSONArray().apply { items.forEach { put(it.json()) } }.toString()).apply()
+        notice = "Saved locally on this device."
     }
     fun edit(item: CharacterDraft) = save(library.map { if (it.id == item.id) item else it })
     fun create() {
@@ -116,7 +197,9 @@ private fun CharacterVaultApp() {
                     }
                     Button(onClick = { create() }) { Icon(Icons.Default.Add, null); Text(" New") }
                 }
-                library.forEach { item ->
+                OutlinedTextField(search, { search = it }, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Search characters") }, singleLine = true)
+                library.filter { it.name.contains(search, true) || it.prompt.contains(search, true) }.forEach { item ->
                     Card(Modifier.fillMaxWidth().clickable { selectedId = item.id },
                         colors = CardDefaults.cardColors(containerColor =
                             if (item.id == selectedId) MaterialTheme.colorScheme.secondaryContainer
@@ -128,6 +211,19 @@ private fun CharacterVaultApp() {
                         }
                     }
                 }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        pendingJson = selected?.let { libraryJson(listOf(it)) } ?: libraryJson(library)
+                        jsonSaver.launch("character-vault.json")
+                    }, modifier = Modifier.weight(1f)) { Text("Export JSON") }
+                    OutlinedButton(onClick = {
+                        pendingZip = zipBackup(library)
+                        zipSaver.launch("character-vault-backup.zip")
+                    }, modifier = Modifier.weight(1f)) { Text("Backup ZIP") }
+                }
+                OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*")) },
+                    modifier = Modifier.fillMaxWidth()) { Text("Import JSON / Restore ZIP") }
+
                 if (selected != null) {
                     HorizontalDivider()
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -149,6 +245,9 @@ private fun CharacterVaultApp() {
                         }
                     }
                     CharacterEditor(selected, { edit(it) })
+                    Button(onClick = { previewOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Preview character")
+                    }
                     OutlinedButton(onClick = {
                         val text = """Character: ${selected.name}
 
@@ -170,12 +269,41 @@ ${selected.initialMessage}"""
                             type = "text/plain"; putExtra(Intent.EXTRA_SUBJECT, "Character Vault - ${selected.name}")
                             putExtra(Intent.EXTRA_TEXT, text)
                         }
-                        context.startActivity(Intent.createChooser(intent, "Export character"))
-                    }, Modifier.fillMaxWidth()) { Icon(Icons.Default.Share, null); Text(" Export character as text") }
+                        context.startActivity(Intent.createChooser(intent, "Share character text"))
+                    }, Modifier.fillMaxWidth()) { Icon(Icons.Default.Share, null); Text(" Share character text") }
                 }
-                Text("Your profiles are stored locally and saved automatically. Select a card to edit it.",
+                Text(notice, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                Text("Import adds profiles to your current library; it does not overwrite existing characters.",
                     style = MaterialTheme.typography.bodySmall)
             }
+        }
+    }
+
+    if (previewOpen && selected != null) {
+        AlertDialog(
+            onDismissRequest = { previewOpen = false },
+            title = { Text(selected.name.ifBlank { "Character Preview" }) },
+            text = {
+                Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PreviewSection("Character Prompt", selected.prompt)
+                    PreviewSection("Dialogue Examples", selected.dialogue)
+                    PreviewSection("Scene Title", selected.sceneTitle)
+                    PreviewSection("Scene Prompt", selected.scenePrompt)
+                    PreviewSection("Initial Message", selected.initialMessage)
+                }
+            },
+            confirmButton = { TextButton(onClick = { previewOpen = false }) { Text("Close") } }
+        )
+    }
+}
+
+@Composable
+private fun PreviewSection(title: String, content: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, fontWeight = FontWeight.SemiBold)
+        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
+            Text(content.ifBlank { "(Empty)" }, Modifier.fillMaxWidth().padding(10.dp))
         }
     }
 }
