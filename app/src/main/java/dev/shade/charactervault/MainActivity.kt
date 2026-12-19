@@ -124,12 +124,14 @@ private fun CharacterVaultApp() {
     val prefs = remember { context.getSharedPreferences("vault", 0) }
     var library by remember { mutableStateOf(loadLibrary(prefs)) }
     var selectedId by remember { mutableStateOf(library.first().id) }
-    var tab by remember { mutableIntStateOf(0) }
+    var screen by remember { mutableStateOf("library") }
     var search by remember { mutableStateOf("") }
-    var notice by remember { mutableStateOf("Saved locally on this device.") }
+    var notice by remember { mutableStateOf("Everything is saved on this device.") }
     var previewOpen by remember { mutableStateOf(false) }
     var pendingJson by remember { mutableStateOf("") }
     var pendingZip by remember { mutableStateOf<ByteArray?>(null) }
+    var darkTheme by remember { mutableStateOf(prefs.getBoolean("darkTheme", true)) }
+    var gridView by remember { mutableStateOf(prefs.getBoolean("gridView", true)) }
     var html by remember { mutableStateOf("<h1>Hello, Character Vault</h1><p>Preview</p>") }
     var css by remember { mutableStateOf("body { font-family: sans-serif; padding: 24px; }") }
     var js by remember { mutableStateOf("console.log('Preview ready');") }
@@ -173,80 +175,145 @@ private fun CharacterVaultApp() {
     fun edit(item: CharacterDraft) = save(library.map { if (it.id == item.id) item else it })
     fun create() {
         val item = CharacterDraft(name = "New Character ${library.size + 1}")
-        save(library + item); selectedId = item.id
+        save(library + item)
+        selectedId = item.id
+        screen = "editor"
+    }
+    fun exportSelected() {
+        pendingJson = selected?.let { libraryJson(listOf(it)) } ?: libraryJson(library)
+        jsonSaver.launch("character-vault.json")
+    }
+    fun backupLibrary() {
+        pendingZip = zipBackup(library)
+        zipSaver.launch("character-vault-backup.zip")
     }
 
-    MaterialTheme {
-        Scaffold(
-            topBar = { TopAppBar(title = { Column {
-                Text("Character Vault", fontWeight = FontWeight.Bold)
-                Text("Offline-first creative workspace", style = MaterialTheme.typography.labelSmall)
-            } }) },
-            bottomBar = { NavigationBar {
-                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Text("✦") }, label = { Text("Characters") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Text("</>") }, label = { Text("Web Studio") })
-            } }
-        ) { padding ->
-            if (tab == 1) WebStudio(html, { html = it }, css, { css = it }, js, { js = it }, Modifier.padding(padding))
-            else Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Character library", style = MaterialTheme.typography.titleLarge)
-                        Text("${library.size} saved profile(s)", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Button(onClick = { create() }) { Icon(Icons.Default.Add, null); Text(" New") }
-                }
-                OutlinedTextField(search, { search = it }, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Search characters") }, singleLine = true)
-                library.filter { it.name.contains(search, true) || it.prompt.contains(search, true) }.forEach { item ->
-                    Card(Modifier.fillMaxWidth().clickable { selectedId = item.id },
-                        colors = CardDefaults.cardColors(containerColor =
-                            if (item.id == selectedId) MaterialTheme.colorScheme.secondaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant)) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text(item.name.ifBlank { "Untitled Character" }, fontWeight = FontWeight.SemiBold)
-                            Text(item.prompt.takeIf { it.isNotBlank() }?.take(90) ?: "Prompt not written yet",
-                                style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        pendingJson = selected?.let { libraryJson(listOf(it)) } ?: libraryJson(library)
-                        jsonSaver.launch("character-vault.json")
-                    }, modifier = Modifier.weight(1f)) { Text("Export JSON") }
-                    OutlinedButton(onClick = {
-                        pendingZip = zipBackup(library)
-                        zipSaver.launch("character-vault-backup.zip")
-                    }, modifier = Modifier.weight(1f)) { Text("Backup ZIP") }
-                }
-                OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*")) },
-                    modifier = Modifier.fillMaxWidth()) { Text("Import JSON / Restore ZIP") }
+    val palette = if (darkTheme) darkColorScheme(
+        primary = androidx.compose.ui.graphics.Color(0xFF78B9FF),
+        onPrimary = androidx.compose.ui.graphics.Color(0xFF06213B),
+        secondary = androidx.compose.ui.graphics.Color(0xFF9BCBFF),
+        background = androidx.compose.ui.graphics.Color(0xFF0A1220),
+        surface = androidx.compose.ui.graphics.Color(0xFF111D2D),
+        surfaceVariant = androidx.compose.ui.graphics.Color(0xFF1A2A40),
+        onSurface = androidx.compose.ui.graphics.Color(0xFFE6F0FF),
+        onSurfaceVariant = androidx.compose.ui.graphics.Color(0xFFB2C4DA)
+    ) else lightColorScheme(
+        primary = androidx.compose.ui.graphics.Color(0xFF1769AA),
+        onPrimary = androidx.compose.ui.graphics.Color.White,
+        secondary = androidx.compose.ui.graphics.Color(0xFF347FBF),
+        background = androidx.compose.ui.graphics.Color(0xFFF4F8FD),
+        surface = androidx.compose.ui.graphics.Color(0xFFFFFFFF),
+        surfaceVariant = androidx.compose.ui.graphics.Color(0xFFE7F0FA),
+        onSurface = androidx.compose.ui.graphics.Color(0xFF17283B),
+        onSurfaceVariant = androidx.compose.ui.graphics.Color(0xFF52677E)
+    )
 
-                if (selected != null) {
-                    HorizontalDivider()
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Character editor", style = MaterialTheme.typography.titleLarge)
-                        Row {
-                            IconButton(onClick = {
-                                val copy = selected.copy(id = UUID.randomUUID().toString(), name = selected.name + " (Copy)")
-                                save(library + copy); selectedId = copy.id
-                            }) { Icon(Icons.Default.ContentCopy, "Duplicate") }
-                            IconButton(onClick = {
-                                if (library.size > 1) {
-                                    val rest = library.filterNot { it.id == selected.id }
-                                    save(rest); selectedId = rest.first().id
-                                } else {
-                                    val fresh = CharacterDraft()
-                                    save(listOf(fresh)); selectedId = fresh.id
-                                }
-                            }) { Icon(Icons.Default.Delete, "Delete") }
+    MaterialTheme(colorScheme = palette) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    navigationIcon = {
+                        if (screen == "editor") {
+                            IconButton(onClick = { screen = "library" }) {
+                                Text("‹", style = MaterialTheme.typography.headlineMedium)
+                            }
+                        } else {
+                            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primaryContainer) {
+                                Text("CV", Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                    },
+                    title = {
+                        Column {
+                            Text(when (screen) {
+                                "editor" -> "Character editor"
+                                "studio" -> "Web Studio"
+                                "settings" -> "Vault settings"
+                                else -> "Character Vault"
+                            }, fontWeight = FontWeight.Bold)
+                            Text("Your offline creative workspace", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            darkTheme = !darkTheme
+                            prefs.edit().putBoolean("darkTheme", darkTheme).apply()
+                        }) { Text(if (darkTheme) "☀" else "☾", style = MaterialTheme.typography.titleLarge) }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                )
+            },
+            bottomBar = {
+                if (screen != "editor") NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    NavigationBarItem(selected = screen == "library", onClick = { screen = "library" },
+                        icon = { Text("▦") }, label = { Text("Library") })
+                    NavigationBarItem(selected = screen == "studio", onClick = { screen = "studio" },
+                        icon = { Text("</>") }, label = { Text("Studio") })
+                    NavigationBarItem(selected = screen == "settings", onClick = { screen = "settings" },
+                        icon = { Text("⚙") }, label = { Text("Settings") })
+                }
+            }
+        ) { padding ->
+            when (screen) {
+                "studio" -> WebStudio(html, { html = it }, css, { css = it }, js, { js = it }, Modifier.padding(padding))
+                "settings" -> Column(
+                    Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text("Your workspace", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("Keep your character library portable and safe.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Library backup", fontWeight = FontWeight.Bold)
+                            Text("${library.size} character profile(s)", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Button(onClick = { backupLibrary() }, Modifier.fillMaxWidth()) { Text("Create ZIP backup") }
+                            OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*")) },
+                                Modifier.fillMaxWidth()) { Text("Import JSON / Restore ZIP") }
+                            OutlinedButton(onClick = { exportSelected() }, Modifier.fillMaxWidth()) { Text("Export selected as JSON") }
                         }
                     }
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Appearance", fontWeight = FontWeight.Bold)
+                            Text(if (darkTheme) "Dark theme is enabled" else "Light theme is enabled",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OutlinedButton(onClick = {
+                                darkTheme = !darkTheme
+                                prefs.edit().putBoolean("darkTheme", darkTheme).apply()
+                            }, Modifier.fillMaxWidth()) { Text("Switch to ${if (darkTheme) "light" else "dark"} theme") }
+                        }
+                    }
+                    Text(notice, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                }
+                "editor" -> if (selected != null) Column(
+                    Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text("PROFILE WORKSPACE", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(selected.name, { edit(selected.copy(name = it)) },
+                        label = { Text("Character name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     CharacterEditor(selected, { edit(it) })
-                    Button(onClick = { previewOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Preview character")
+                    Button(onClick = { previewOpen = true }, Modifier.fillMaxWidth()) { Text("Preview character") }
+                    OutlinedButton(onClick = { exportSelected() }, Modifier.fillMaxWidth()) { Text("Export this character") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            val copy = selected.copy(id = UUID.randomUUID().toString(), name = selected.name + " (Copy)")
+                            save(library + copy); selectedId = copy.id
+                        }, Modifier.weight(1f)) { Text("Duplicate") }
+                        OutlinedButton(onClick = {
+                            if (library.size > 1) {
+                                val rest = library.filterNot { it.id == selected.id }
+                                save(rest); selectedId = rest.first().id; screen = "library"
+                            } else {
+                                val fresh = CharacterDraft()
+                                save(listOf(fresh)); selectedId = fresh.id
+                            }
+                        }, Modifier.weight(1f)) { Text("Delete") }
                     }
                     OutlinedButton(onClick = {
                         val text = """Character: ${selected.name}
@@ -266,15 +333,79 @@ ${selected.scenePrompt}
 === Initial Message ===
 ${selected.initialMessage}"""
                         val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"; putExtra(Intent.EXTRA_SUBJECT, "Character Vault - ${selected.name}")
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Character Vault - ${selected.name}")
                             putExtra(Intent.EXTRA_TEXT, text)
                         }
                         context.startActivity(Intent.createChooser(intent, "Share character text"))
-                    }, Modifier.fillMaxWidth()) { Icon(Icons.Default.Share, null); Text(" Share character text") }
+                    }, Modifier.fillMaxWidth()) { Text("Share character text") }
+                    Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                } else {
+                    Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                        Text("Choose a character from your library.")
+                    }
                 }
-                Text(notice, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                Text("Import adds profiles to your current library; it does not overwrite existing characters.",
-                    style = MaterialTheme.typography.bodySmall)
+                else -> Column(
+                    Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Your characters", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        Text("${library.size} saved profile(s) · stored locally",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Button(onClick = { create() }, Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("Create a character")
+                    }
+                    OutlinedTextField(search, { search = it }, modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Search your characters") }, leadingIcon = { Text("⌕") }, singleLine = true)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("LIBRARY", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = gridView, onClick = {
+                                gridView = true; prefs.edit().putBoolean("gridView", true).apply()
+                            }, label = { Text("Grid") })
+                            FilterChip(selected = !gridView, onClick = {
+                                gridView = false; prefs.edit().putBoolean("gridView", false).apply()
+                            }, label = { Text("List") })
+                        }
+                    }
+                    val filtered = library.filter { it.name.contains(search, true) || it.prompt.contains(search, true) }
+                    if (filtered.isEmpty()) {
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("✦", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary)
+                                Text("No characters found", fontWeight = FontWeight.Bold)
+                                Text("Try another search or create a new character.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    } else if (gridView) {
+                        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                            columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 900.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            userScrollEnabled = false
+                        ) {
+                            items(filtered.size) { index ->
+                                val item = filtered[index]
+                                CharacterLibraryCard(item, item.id == selectedId, true) {
+                                    selectedId = item.id; screen = "editor"
+                                }
+                            }
+                        }
+                    } else {
+                        filtered.forEach { item ->
+                            CharacterLibraryCard(item, item.id == selectedId, false) {
+                                selectedId = item.id; screen = "editor"
+                            }
+                        }
+                    }
+                    Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
             }
         }
     }
@@ -295,6 +426,40 @@ ${selected.initialMessage}"""
             },
             confirmButton = { TextButton(onClick = { previewOpen = false }) { Text("Close") } }
         )
+    }
+}
+
+@Composable
+private fun CharacterLibraryCard(item: CharacterDraft, selected: Boolean, compact: Boolean, onClick: () -> Unit) {
+    val filled = listOf(item.prompt, item.dialogue, item.sceneTitle, item.scenePrompt, item.initialMessage).count { it.isNotBlank() }
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+        ),
+        border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
+    ) {
+        Column(Modifier.padding(if (compact) 13.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Box(Modifier.fillMaxWidth().height(if (compact) 76.dp else 54.dp),
+                    contentAlignment = androidx.compose.ui.Alignment.Center) {
+                    Text("✦", style = MaterialTheme.typography.headlineLarge,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary)
+                }
+            }
+            Text(item.name.ifBlank { "Untitled Character" }, fontWeight = FontWeight.Bold,
+                maxLines = 1, style = MaterialTheme.typography.titleMedium)
+            Text(item.prompt.takeIf { it.isNotBlank() }?.take(72) ?: "A new story waiting to be written.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("${filled} / 5 sections", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary)
+                Text("Edit  ›", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
     }
 }
 
